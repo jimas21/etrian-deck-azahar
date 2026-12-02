@@ -337,19 +337,14 @@ void Server::SendLoop() {
         const bool key =
             forced || last_sent.empty() ||
             now - last_key_us >= std::chrono::microseconds(Proto::KeyframeInterval).count();
+        // last_sent (the client's delta base) only advances once the frame really goes out.
+        const std::vector<std::uint16_t>& next = changed ? rgb565 : last_sent;
         if (key) {
-            if (changed) {
-                last_sent = rgb565;
-            }
-            payload = last_sent;
+            payload = next;
         } else {
             payload.resize(last_sent.size());
-            const std::vector<std::uint16_t>& next = changed ? rgb565 : last_sent;
             for (std::size_t i = 0; i < payload.size(); i++) {
                 payload[i] = static_cast<std::uint16_t>(next[i] ^ last_sent[i]);
-            }
-            if (changed) {
-                last_sent = rgb565;
             }
         }
 
@@ -369,6 +364,9 @@ void Server::SendLoop() {
             }
             chunk.echo_time_us = echo_time_us;
             chunk.echo_seq = last_seq;
+        }
+        if (changed) {
+            last_sent = rgb565;
         }
         chunk.frame_id = ++frame_id;
         chunk.format = key ? Proto::PixelFormat::Rgb565Zstd : Proto::PixelFormat::Rgb565XorZstd;

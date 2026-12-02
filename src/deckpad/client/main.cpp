@@ -127,7 +127,8 @@ public:
         input.buttons = buttons;
         input.flags = static_cast<std::uint8_t>(
             (touch ? Proto::FlagTouch : 0) | (circle ? Proto::FlagCirclePad : 0) |
-            (ping ? Proto::FlagPing : 0) | (need_keyframe ? Proto::FlagKeyframe : 0));
+            (ping ? Proto::FlagPing : 0) |
+            (WantKeyframe(input.client_time_us) ? Proto::FlagKeyframe : 0));
         input.touch_x = static_cast<std::uint16_t>(std::clamp(tx, 0, ScreenW - 1));
         input.touch_y = static_cast<std::uint16_t>(std::clamp(ty, 0, ScreenH - 1));
         input.circle_x = static_cast<std::int16_t>(std::clamp(cx, -MaxCirclePad, MaxCirclePad));
@@ -136,6 +137,26 @@ public:
             ping_seq = input.seq;
         }
         session.SendTo(to, &input, sizeof(input));
+    }
+
+    /// Main thread only. Asks for a key frame at most every key_backoff (250 ms doubling to 1 s),
+    /// and never while one is already arriving, so a lossy link is not flooded with key frames.
+    bool WantKeyframe(std::uint64_t now) {
+        if (!need_keyframe) {
+            key_backoff_us = 250'000;
+            next_key_request_us = 0;
+            return false;
+        }
+        const std::uint64_t started = key_assembly_started_us.load();
+        if (started != 0 && now - started < 300'000) {
+            return false;
+        }
+        if (now < next_key_request_us) {
+            return false;
+        }
+        next_key_request_us = now + key_backoff_us;
+        key_backoff_us = std::min<std::uint64_t>(key_backoff_us * 2, 1'000'000);
+        return true;
     }
 
     LinkState State() {
@@ -256,9 +277,12 @@ private:
                     std::fprintf(stderr, "[deckpad] connected to %s\n", host.ToString().c_str());
                     // A new session (or a restarted emulator numbering frames from 1 again): never
                     // apply a delta to a picture from before it.
+                    // The host sends a key frame on Hello: don't ask for a second one.
                     assembling = false;
                     have_reference = false;
-                    need_keyframe = true;
+                    have_done = false;
+                    key_assembly_started_us = 0;
+                    need_keyframe = false;
                 }
                 SetState(LinkState::Connected);
             }
@@ -338,6 +362,9 @@ private:
         if (assembling && static_cast<std::int32_t>(chunk.frame_id - assembly_id) < 0) {
             return; // older than the frame in progress
         }
+        if (have_done && static_cast<std::int32_t>(chunk.frame_id - last_done_id) <= 0) {
+            return; // a late or duplicated packet of a frame already finished: never rewind
+        }
         if (!assembling || chunk.frame_id != assembly_id) {
             if (assembling && assembly_received < assembly_count) {
                 std::scoped_lock lock{stats.mutex};
@@ -351,6 +378,8 @@ private:
             assembly_width = chunk.width;
             assembly_height = chunk.height;
             assembly_format = chunk.format;
+            key_assembly_started_us =
+                chunk.format == Proto::PixelFormat::Rgb565Zstd ? Net::NowMicros() : 0;
             assembly.assign(assembly_size, 0);
             have_chunk.assign(assembly_count, false);
         }
@@ -371,10 +400,15 @@ private:
 
         // Complete.
         assembling = false;
+        key_assembly_started_us = 0;
+        last_done_id = assembly_id;
+        have_done = true;
         decoded.resize(static_cast<std::size_t>(assembly_width) * assembly_height);
         const std::size_t out =
             ZSTD_decompress(decoded.data(), decoded.size() * 2, assembly.data(), assembly.size());
         if (ZSTD_isError(out) || out != decoded.size() * 2) {
+            need_keyframe = true;
+            have_reference = false;
             std::scoped_lock lock{stats.mutex};
             stats.frames_dropped++;
             return;
@@ -441,7 +475,12 @@ private:
     std::vector<std::uint16_t> reference;
     std::uint32_t reference_id = 0;
     bool have_reference = false;
-    std::atomic<bool> need_keyframe{true};
+    std::atomic<bool> need_keyframe{false};
+    std::atomic<std::uint64_t> key_assembly_started_us{0}; ///< 0 = no key frame arriving
+    std::uint32_t last_done_id = 0;                        ///< newest frame finished (net thread)
+    bool have_done = false;
+    std::uint64_t next_key_request_us = 0; ///< main thread
+    std::uint64_t key_backoff_us = 250'000;
     std::vector<bool> have_chunk;
     std::vector<std::uint16_t> decoded;
 
