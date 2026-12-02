@@ -38,7 +38,8 @@ constexpr auto KeepaliveInterval = std::chrono::milliseconds(100);
 constexpr auto InputHeartbeat = std::chrono::milliseconds(8); // ~120 Hz
 constexpr auto FrameRefresh = std::chrono::milliseconds(250);
 constexpr auto KeyframeInterval = std::chrono::milliseconds(1000);
-constexpr auto KeyframeRequestGap = std::chrono::milliseconds(50); ///< host honours at most this often
+constexpr auto KeyframeRequestGap =
+    std::chrono::milliseconds(50); ///< host honours at most this often
 constexpr auto Timeout = std::chrono::milliseconds(1500);
 
 constexpr std::size_t MaxChunkPayload = 1200; // stays under a 1500-byte MTU with headers

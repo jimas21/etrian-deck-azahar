@@ -125,10 +125,9 @@ public:
         input.seq = ++seq;
         input.client_time_us = Net::NowMicros();
         input.buttons = buttons;
-        input.flags = static_cast<std::uint8_t>((touch ? Proto::FlagTouch : 0) |
-                                                (circle ? Proto::FlagCirclePad : 0) |
-                                                (ping ? Proto::FlagPing : 0) |
-                                                (need_keyframe ? Proto::FlagKeyframe : 0));
+        input.flags = static_cast<std::uint8_t>(
+            (touch ? Proto::FlagTouch : 0) | (circle ? Proto::FlagCirclePad : 0) |
+            (ping ? Proto::FlagPing : 0) | (need_keyframe ? Proto::FlagKeyframe : 0));
         input.touch_x = static_cast<std::uint16_t>(std::clamp(tx, 0, ScreenW - 1));
         input.touch_y = static_cast<std::uint16_t>(std::clamp(ty, 0, ScreenH - 1));
         input.circle_x = static_cast<std::int16_t>(std::clamp(cx, -MaxCirclePad, MaxCirclePad));
@@ -324,9 +323,8 @@ private:
         const std::size_t payload_size = size - sizeof(chunk);
         if ((chunk.format != Proto::PixelFormat::Rgb565Zstd &&
              chunk.format != Proto::PixelFormat::Rgb565XorZstd) ||
-            chunk.chunk_count == 0 ||
-            chunk.chunk_index >= chunk.chunk_count || chunk.width == 0 || chunk.height == 0 ||
-            chunk.width > 1024 || chunk.height > 1024 ||
+            chunk.chunk_count == 0 || chunk.chunk_index >= chunk.chunk_count || chunk.width == 0 ||
+            chunk.height == 0 || chunk.width > 1024 || chunk.height > 1024 ||
             chunk.total_size > ScreenW * ScreenH * 2 + 4096 ||
             chunk.total_size >
                 static_cast<std::uint32_t>(chunk.chunk_count) * Proto::MaxChunkPayload) {
@@ -357,8 +355,7 @@ private:
             have_chunk.assign(assembly_count, false);
         }
         if (chunk.chunk_count != assembly_count || chunk.total_size != assembly_size ||
-            chunk.format != assembly_format ||
-            have_chunk[chunk.chunk_index]) {
+            chunk.format != assembly_format || have_chunk[chunk.chunk_index]) {
             return;
         }
         const std::size_t offset =

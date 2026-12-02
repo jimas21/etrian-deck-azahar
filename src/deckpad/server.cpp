@@ -334,9 +334,9 @@ void Server::SendLoop() {
         // Key frame on join/request, periodically, or with no base; otherwise a delta against
         // the previous frame sent (all zeros when only refreshing, so a client that lost the last
         // delta notices the gap within FrameRefresh and asks for a key frame).
-        const bool key = forced || last_sent.empty() ||
-                         now - last_key_us >=
-                             std::chrono::microseconds(Proto::KeyframeInterval).count();
+        const bool key =
+            forced || last_sent.empty() ||
+            now - last_key_us >= std::chrono::microseconds(Proto::KeyframeInterval).count();
         if (key) {
             if (changed) {
                 last_sent = rgb565;
