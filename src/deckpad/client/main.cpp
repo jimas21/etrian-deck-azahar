@@ -127,7 +127,8 @@ public:
         input.buttons = buttons;
         input.flags = static_cast<std::uint8_t>((touch ? Proto::FlagTouch : 0) |
                                                 (circle ? Proto::FlagCirclePad : 0) |
-                                                (ping ? Proto::FlagPing : 0));
+                                                (ping ? Proto::FlagPing : 0) |
+                                                (need_keyframe ? Proto::FlagKeyframe : 0));
         input.touch_x = static_cast<std::uint16_t>(std::clamp(tx, 0, ScreenW - 1));
         input.touch_y = static_cast<std::uint16_t>(std::clamp(ty, 0, ScreenH - 1));
         input.circle_x = static_cast<std::int16_t>(std::clamp(cx, -MaxCirclePad, MaxCirclePad));
@@ -254,6 +255,11 @@ private:
                 last_heard = now;
                 if (state != LinkState::Connected) {
                     std::fprintf(stderr, "[deckpad] connected to %s\n", host.ToString().c_str());
+                    // A new session (or a restarted emulator numbering frames from 1 again): never
+                    // apply a delta to a picture from before it.
+                    assembling = false;
+                    have_reference = false;
+                    need_keyframe = true;
                 }
                 SetState(LinkState::Connected);
             }
@@ -316,7 +322,9 @@ private:
         std::memcpy(&chunk, data, sizeof(chunk));
         const std::uint8_t* payload = data + sizeof(chunk);
         const std::size_t payload_size = size - sizeof(chunk);
-        if (chunk.format != Proto::PixelFormat::Rgb565Zstd || chunk.chunk_count == 0 ||
+        if ((chunk.format != Proto::PixelFormat::Rgb565Zstd &&
+             chunk.format != Proto::PixelFormat::Rgb565XorZstd) ||
+            chunk.chunk_count == 0 ||
             chunk.chunk_index >= chunk.chunk_count || chunk.width == 0 || chunk.height == 0 ||
             chunk.width > 1024 || chunk.height > 1024 ||
             chunk.total_size > ScreenW * ScreenH * 2 + 4096 ||
@@ -344,10 +352,12 @@ private:
             assembly_size = chunk.total_size;
             assembly_width = chunk.width;
             assembly_height = chunk.height;
+            assembly_format = chunk.format;
             assembly.assign(assembly_size, 0);
             have_chunk.assign(assembly_count, false);
         }
         if (chunk.chunk_count != assembly_count || chunk.total_size != assembly_size ||
+            chunk.format != assembly_format ||
             have_chunk[chunk.chunk_index]) {
             return;
         }
@@ -372,12 +382,30 @@ private:
             stats.frames_dropped++;
             return;
         }
+        if (assembly_format == Proto::PixelFormat::Rgb565Zstd) {
+            reference.swap(decoded);
+            have_reference = true;
+            need_keyframe = false;
+        } else if (have_reference && assembly_id == reference_id + 1 &&
+                   reference.size() == decoded.size()) {
+            for (std::size_t i = 0; i < reference.size(); i++) {
+                reference[i] ^= decoded[i];
+            }
+        } else {
+            // The delta's base frame never arrived: ask for a key frame in the next input packet.
+            need_keyframe = true;
+            have_reference = false;
+            std::scoped_lock lock{stats.mutex};
+            stats.frames_dropped++;
+            return;
+        }
+        reference_id = assembly_id;
         {
             std::scoped_lock lock{stats.mutex};
             stats.frames++;
         }
         std::scoped_lock lock{frame_mutex};
-        frame_pixels.swap(decoded);
+        frame_pixels = reference;
         frame_width = assembly_width;
         frame_height = assembly_height;
         frame_new = true;
@@ -410,7 +438,13 @@ private:
     std::uint32_t assembly_size = 0;
     std::uint16_t assembly_width = 0;
     std::uint16_t assembly_height = 0;
+    Proto::PixelFormat assembly_format = Proto::PixelFormat::Rgb565Zstd;
     std::vector<std::uint8_t> assembly;
+    // Delta decoding: the last complete frame, which the next delta (reference_id + 1) applies to.
+    std::vector<std::uint16_t> reference;
+    std::uint32_t reference_id = 0;
+    bool have_reference = false;
+    std::atomic<bool> need_keyframe{true};
     std::vector<bool> have_chunk;
     std::vector<std::uint16_t> decoded;
 

@@ -216,6 +216,13 @@ void Server::NetLoop() {
             SetInput(ToInputState(input));
             last_input_us = last_heard_us;
             input_live = true;
+            if ((input.flags & Proto::FlagKeyframe) &&
+                last_heard_us - last_keyframe_request_us >=
+                    static_cast<std::uint64_t>(
+                        std::chrono::microseconds(Proto::KeyframeRequestGap).count())) {
+                last_keyframe_request_us = last_heard_us;
+                RequestResend();
+            }
             if (input.flags & Proto::FlagPing) {
                 Proto::Keepalive pong;
                 pong.host_id = host_id;
@@ -264,11 +271,13 @@ void Server::SendLoop() {
     std::vector<std::uint8_t> raw;
     std::vector<std::uint16_t> rgb565;
     std::vector<std::uint16_t> last_sent;
+    std::vector<std::uint16_t> payload;
     std::vector<std::uint8_t> compressed;
     std::vector<std::uint8_t> packet(sizeof(Proto::FrameChunk) + Proto::MaxChunkPayload);
     std::uint32_t width = 0, height = 0;
     std::uint32_t frame_id = 0;
     std::uint64_t last_send_us = 0;
+    std::uint64_t last_key_us = 0;
 
     while (running) {
         bool have_new = false;
@@ -315,17 +324,39 @@ void Server::SendLoop() {
         if (!changed && !refresh_due && !forced) {
             continue;
         }
-        if (changed) {
-            last_sent = rgb565;
+        if (changed && last_sent.size() != rgb565.size()) {
+            last_sent.clear(); // size changed: no valid base for a delta
         }
-        if (last_sent.empty()) {
+        if (last_sent.empty() && !changed) {
             continue; // nothing captured yet
         }
 
-        const std::size_t src_size = last_sent.size() * sizeof(std::uint16_t);
+        // Key frame on join/request, periodically, or with no base; otherwise a delta against
+        // the previous frame sent (all zeros when only refreshing, so a client that lost the last
+        // delta notices the gap within FrameRefresh and asks for a key frame).
+        const bool key = forced || last_sent.empty() ||
+                         now - last_key_us >=
+                             std::chrono::microseconds(Proto::KeyframeInterval).count();
+        if (key) {
+            if (changed) {
+                last_sent = rgb565;
+            }
+            payload = last_sent;
+        } else {
+            payload.resize(last_sent.size());
+            const std::vector<std::uint16_t>& next = changed ? rgb565 : last_sent;
+            for (std::size_t i = 0; i < payload.size(); i++) {
+                payload[i] = static_cast<std::uint16_t>(next[i] ^ last_sent[i]);
+            }
+            if (changed) {
+                last_sent = rgb565;
+            }
+        }
+
+        const std::size_t src_size = payload.size() * sizeof(std::uint16_t);
         compressed.resize(ZSTD_compressBound(src_size));
         const std::size_t csize = ZSTD_compressCCtx(cctx, compressed.data(), compressed.size(),
-                                                    last_sent.data(), src_size, 1);
+                                                    payload.data(), src_size, 1);
         if (ZSTD_isError(csize)) {
             continue;
         }
@@ -340,6 +371,7 @@ void Server::SendLoop() {
             chunk.echo_seq = last_seq;
         }
         chunk.frame_id = ++frame_id;
+        chunk.format = key ? Proto::PixelFormat::Rgb565Zstd : Proto::PixelFormat::Rgb565XorZstd;
         chunk.total_size = static_cast<std::uint32_t>(csize);
         chunk.width = static_cast<std::uint16_t>(width);
         chunk.height = static_cast<std::uint16_t>(height);
@@ -360,6 +392,9 @@ void Server::SendLoop() {
             socket.SendTo(to, packet.data(), sizeof(chunk) + len);
         }
         last_send_us = now;
+        if (key) {
+            last_key_us = now;
+        }
     }
     ZSTD_freeCCtx(cctx);
 }

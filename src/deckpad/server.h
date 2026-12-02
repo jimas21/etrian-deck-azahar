@@ -51,6 +51,7 @@ private:
     std::uint64_t echo_time_us = 0;
     std::uint64_t last_heard_us = 0;
     std::uint64_t last_input_us = 0;
+    std::uint64_t last_keyframe_request_us = 0;
     bool input_live = false; ///< the partner's input is currently applied
     std::atomic<bool> client_connected{false};
     std::atomic<bool> force_resend{false};

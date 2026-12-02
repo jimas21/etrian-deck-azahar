@@ -2,7 +2,7 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
-// Etrian Deck wire protocol (v1). Everything is UDP on the LAN, little-endian.
+// Etrian Deck wire protocol (v2). Everything is UDP on the LAN, little-endian.
 //
 //  Discovery: the host sends a Beacon to the broadcast address on DiscoveryPort every 500 ms,
 //             and answers a client's Query (broadcast to SessionPort) with a unicast Beacon.
@@ -14,6 +14,10 @@
 // Input is always the FULL state with a sequence number, so a lost packet never loses a press
 // and a late packet never undoes a newer one. Frames are sent only when the screen changed, plus a
 // periodic refresh, newest frame wins; a frame missing any chunk is simply dropped.
+//
+// v2: a changed frame is sent as a DELTA (XOR against the previous frame sent, frame_id - 1), which
+// is mostly zeros and compresses to almost nothing. A full KEY frame goes out on join, every
+// KeyframeInterval, and when the client asks (FlagKeyframe) because it missed the delta's base.
 
 #pragma once
 
@@ -24,7 +28,7 @@
 namespace Deckpad::Proto {
 
 constexpr std::uint32_t Magic = 0x314B4445; // "EDK1"
-constexpr std::uint8_t Version = 1;
+constexpr std::uint8_t Version = 2;
 
 constexpr std::uint16_t DiscoveryPort = 47830; // clients listen here for beacons
 constexpr std::uint16_t SessionPort = 47831;   // the host listens here
@@ -33,6 +37,8 @@ constexpr auto BeaconInterval = std::chrono::milliseconds(500);
 constexpr auto KeepaliveInterval = std::chrono::milliseconds(100);
 constexpr auto InputHeartbeat = std::chrono::milliseconds(8); // ~120 Hz
 constexpr auto FrameRefresh = std::chrono::milliseconds(250);
+constexpr auto KeyframeInterval = std::chrono::milliseconds(1000);
+constexpr auto KeyframeRequestGap = std::chrono::milliseconds(50); ///< host honours at most this often
 constexpr auto Timeout = std::chrono::milliseconds(1500);
 
 constexpr std::size_t MaxChunkPayload = 1200; // stays under a 1500-byte MTU with headers
@@ -49,7 +55,8 @@ enum class Type : std::uint8_t {
 };
 
 enum class PixelFormat : std::uint8_t {
-    Rgb565Zstd = 1, ///< RGB565, row-major, zstd-compressed as one blob
+    Rgb565Zstd = 1,    ///< key frame: RGB565, row-major, zstd-compressed as one blob
+    Rgb565XorZstd = 2, ///< delta: RGB565 XOR the frame with frame_id - 1, zstd-compressed
 };
 
 /// HID PadState bit positions, shared with Deckpad::InputState::buttons.
@@ -73,6 +80,7 @@ enum InputFlags : std::uint8_t {
     FlagTouch = 1 << 0,
     FlagCirclePad = 1 << 1,
     FlagPing = 1 << 2, ///< the host answers this packet at once with a Keepalive (latency probe)
+    FlagKeyframe = 1 << 3, ///< the client lost a delta's base frame: send a key frame
 };
 
 #pragma pack(push, 1)
