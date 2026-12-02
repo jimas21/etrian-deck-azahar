@@ -101,7 +101,7 @@ bool UdpSocket::IsOpen() const {
     return static_cast<SocketHandle>(handle) != InvalidSocket;
 }
 
-bool UdpSocket::Open(std::uint16_t port) {
+bool UdpSocket::Open(std::uint16_t port, bool shared) {
     EnsureWinsock();
     Close();
     SocketHandle s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -109,11 +109,18 @@ bool UdpSocket::Open(std::uint16_t port) {
         return false;
     }
     int one = 1;
-    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
-    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
+    if (shared) {
+        setsockopt(s, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof(one));
 #ifdef SO_REUSEPORT
-    setsockopt(s, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&one), sizeof(one));
+        setsockopt(s, SOL_SOCKET, SO_REUSEPORT, reinterpret_cast<const char*>(&one), sizeof(one));
 #endif
+    } else {
+#ifdef _WIN32
+        setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&one),
+                   sizeof(one));
+#endif
+    }
+    setsockopt(s, SOL_SOCKET, SO_BROADCAST, reinterpret_cast<const char*>(&one), sizeof(one));
 #ifdef _WIN32
     // Without this, an ICMP "port unreachable" from a client that just went away makes the next
     // recvfrom fail with WSAECONNRESET.

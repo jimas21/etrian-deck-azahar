@@ -15,6 +15,7 @@ namespace Deckpad {
 
 namespace {
 constexpr int MaxCirclePad = 0x9A;
+constexpr std::uint64_t StaleInputMicros = 250'000;
 
 void Log(const char* fmt, auto... args) {
     std::fprintf(stderr, "[deckpad] ");
@@ -111,6 +112,7 @@ void Server::DropClient(const char* reason) {
     client_connected = false;
     client = {};
     client_id = 0;
+    input_live = false;
     // Release everything so nothing stays held while the Deck is gone.
     SetInput({});
     SetCaptureWanted(false);
@@ -139,6 +141,12 @@ void Server::NetLoop() {
             if (client_connected) {
                 if (now - last_heard_us > std::chrono::microseconds(Proto::Timeout).count()) {
                     DropClient("silent");
+                } else if (input_live && now - last_input_us > StaleInputMicros) {
+                    // The Deck sends its full state every 8 ms. Silence this long means Wi-Fi or
+                    // the Deck stalled: release everything now instead of at the session timeout,
+                    // so a held direction never keeps walking. The next packet restores it.
+                    SetInput({});
+                    input_live = false;
                 } else if (now >= next_keepalive) {
                     Proto::Keepalive keepalive;
                     keepalive.host_id = host_id;
@@ -153,7 +161,11 @@ void Server::NetLoop() {
 
         Net::Endpoint from;
         const int size = socket.Receive(buffer.data(), buffer.size(), from, 5);
-        if (size <= 0) {
+        if (size < 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10)); // don't spin on errors
+            continue;
+        }
+        if (size == 0) {
             continue;
         }
         const void* data = buffer.data();
@@ -179,8 +191,7 @@ void Server::NetLoop() {
                 SetCaptureWanted(true);
             }
             last_heard_us = Net::NowMicros();
-            force_resend = true;
-            frame_cv.notify_all();
+            RequestResend();
             Proto::Welcome welcome;
             welcome.host_id = host_id;
             welcome.client_id = hello.client_id;
@@ -203,6 +214,8 @@ void Server::NetLoop() {
             last_seq = input.seq;
             echo_time_us = input.client_time_us;
             SetInput(ToInputState(input));
+            last_input_us = last_heard_us;
+            input_live = true;
             if (input.flags & Proto::FlagPing) {
                 Proto::Keepalive pong;
                 pong.host_id = host_id;
@@ -223,6 +236,14 @@ void Server::NetLoop() {
             continue;
         }
     }
+}
+
+void Server::RequestResend() {
+    {
+        std::scoped_lock lock{frame_mutex};
+        force_resend = true;
+    }
+    frame_cv.notify_all();
 }
 
 void Server::OnFrame(const std::uint8_t* pixels, std::uint32_t width, std::uint32_t height,
@@ -270,7 +291,13 @@ void Server::SendLoop() {
         }
 
         if (!client_connected) {
-            last_sent.clear();
+            // Keep last_sent: a Deck that (re)joins while the game is paused or not yet drawing
+            // still gets the last picture at once.
+            if (have_new) {
+                rgb565.resize(static_cast<std::size_t>(width) * height);
+                ToRgb565(raw.data(), rgb565.size(), bgra, rgb565.data());
+                last_sent = rgb565;
+            }
             continue;
         }
 

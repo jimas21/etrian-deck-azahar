@@ -38,9 +38,11 @@ public:
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
 
-    /// Opens a socket bound to `port` on all interfaces (0 = any port). Enables broadcast and
-    /// address reuse, and turns on low-latency options where the OS has them.
-    bool Open(std::uint16_t port);
+    /// Opens a socket bound to `port` on all interfaces (0 = any port), with broadcast and the
+    /// OS's low-latency options. `shared` allows other sockets on the same port (only for passive
+    /// beacon listening); otherwise the port is exclusive, so a second host fails loudly instead of
+    /// silently splitting the Deck's input between two processes.
+    bool Open(std::uint16_t port, bool shared = false);
     void Close();
     bool IsOpen() const;
 

@@ -82,7 +82,7 @@ public:
             return false;
         }
         // Passive discovery; failing to bind it is fine, active queries still work.
-        discovery.Open(Proto::DiscoveryPort);
+        discovery.Open(Proto::DiscoveryPort, /*shared=*/true);
         if (options.host) {
             std::scoped_lock lock{mutex};
             host = {*options.host, Proto::SessionPort};
@@ -319,6 +319,7 @@ private:
         if (chunk.format != Proto::PixelFormat::Rgb565Zstd || chunk.chunk_count == 0 ||
             chunk.chunk_index >= chunk.chunk_count || chunk.width == 0 || chunk.height == 0 ||
             chunk.width > 1024 || chunk.height > 1024 ||
+            chunk.total_size > ScreenW * ScreenH * 2 + 4096 ||
             chunk.total_size >
                 static_cast<std::uint32_t>(chunk.chunk_count) * Proto::MaxChunkPayload) {
             return;

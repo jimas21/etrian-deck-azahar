@@ -150,6 +150,7 @@ private:
     };
     Frame deckpad_frame{};
     bool deckpad_ready = false;
+    bool deckpad_failed = false; ///< allocation failed once; stop retrying every frame
     std::array<DeckpadStaging, 2> deckpad_staging{};
     u32 deckpad_next = 0;
     DescriptorHeap present_heap;

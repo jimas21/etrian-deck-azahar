@@ -1205,7 +1205,7 @@ void RendererVulkan::CaptureDeckpadFrame() {
     // frame by now, so this rarely waits.
     HarvestDeckpadFrames(true);
 
-    if (!Deckpad::IsCaptureWanted()) {
+    if (!Deckpad::IsCaptureWanted() || deckpad_failed) {
         return;
     }
 
@@ -1228,6 +1228,7 @@ void RendererVulkan::CaptureDeckpadFrame() {
                                 &staging.allocation, &info) != VK_SUCCESS) {
                 LOG_ERROR(Render_Vulkan, "Deckpad: failed to allocate a capture buffer");
                 DestroyDeckpadCapture();
+                deckpad_failed = true;
                 return;
             }
             staging.buffer = vk::Buffer{buffer};
@@ -1251,9 +1252,15 @@ void RendererVulkan::CaptureDeckpadFrame() {
     layout.is_rotated = true;
     layout.render_3d_mode = Settings::StereoRenderOption::Off;
 
+    // Always the plain present pipeline: the TV may be in an anaglyph/interlaced 3D mode, and
+    // those shaders would blend in whatever eye screen_id_r last pointed at.
+    const u32 main_pipeline = current_pipeline;
+    current_pipeline = 0;
     PrepareDraw(&deckpad_frame, layout);
+    current_pipeline = main_pipeline;
     draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
     draw_info.layer = 0;
+    draw_info.screen_id_r = 2;
     ApplySecondLayerOpacity(1.0f);
     DrawBottomScreen(layout, layout.bottom_screen);
     scheduler.Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRenderPass(); });
