@@ -580,8 +580,23 @@ int main(int argc, char** argv) {
     if (!renderer) {
         renderer = SDL_CreateRenderer(window, -1, 0);
     }
+    if (!renderer) {
+        // Without a renderer every draw call silently does nothing: a black screen.
+        std::fprintf(stderr, "[deckpad] no renderer: %s\n", SDL_GetError());
+        return 1;
+    }
     SDL_Texture* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGB565,
                                              SDL_TEXTUREACCESS_STREAMING, ScreenW, ScreenH);
+    if (!texture) {
+        std::fprintf(stderr, "[deckpad] no texture: %s\n", SDL_GetError());
+        return 1;
+    }
+    {
+        SDL_RendererInfo info{};
+        SDL_GetRendererInfo(renderer, &info);
+        std::fprintf(stderr, "[deckpad] video %s, renderer %s\n", SDL_GetCurrentVideoDriver(),
+                     info.name ? info.name : "?");
+    }
     if (!options.windowed) {
         SDL_ShowCursor(SDL_DISABLE);
     }
