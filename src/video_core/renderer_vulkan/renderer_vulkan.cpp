@@ -1571,7 +1571,7 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
                 .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
                 .pHostPointer = aligned_pointer,
             },
-    };
+        };
 
     // Import host memory
     const vk::UniqueDeviceMemory imported_memory =
@@ -1587,7 +1587,7 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
             vk::ExternalMemoryBufferCreateInfo{
                 .handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
             },
-    };
+        };
 
     // Bind imported memory to buffer
     const vk::UniqueBuffer imported_buffer = device.createBufferUnique(buffer_info.get());

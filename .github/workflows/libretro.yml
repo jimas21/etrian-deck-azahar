@@ -2,8 +2,8 @@ name: citra-libretro
 
 on:
   push:
-    branches: [ "*" ]
-    tags: [ "*" ]
+    # Etrian Deck fork: the libretro core is not used here; build it for master only.
+    branches: [ "master" ]
   pull_request:
     branches: [ master ]
   workflow_dispatch:

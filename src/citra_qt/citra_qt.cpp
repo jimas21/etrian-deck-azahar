@@ -3950,7 +3950,7 @@ void GMainWindow::UpdateStatusBar() {
                                tr("(Accessing ExtData)")),
                 std::make_pair(Core::PerfStats::PerfArticEventBits::ARTIC_SAVE_DATA,
                                tr("(Accessing SaveData)")),
-        };
+            };
 
         const QString unit = do_mb ? QStringLiteral("MB/s") : QStringLiteral("KB/s");
         QString event{};
