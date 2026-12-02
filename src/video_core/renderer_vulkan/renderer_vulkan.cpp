@@ -3,10 +3,12 @@
 // Refer to the LICENSE.txt file included.
 
 #include "common/assert.h"
+#include "common/deckpad_link.h"
 #include "common/logging/log.h"
 #include "common/memory_detect.h"
 #include "common/microprofile.h"
 #include "common/settings.h"
+#include "core/3ds.h"
 #include "core/core.h"
 #include "core/frontend/emu_window.h"
 #include "video_core/gpu.h"
@@ -140,6 +142,7 @@ RendererVulkan::~RendererVulkan() {
     scheduler.Finish();
     main_present_window.WaitPresent();
     device.waitIdle();
+    DestroyDeckpadCapture();
 
     device.destroyShaderModule(present_vertex_shader);
     for (u32 i = 0; i < PRESENT_PIPELINES; i++) {
@@ -1145,6 +1148,7 @@ void RendererVulkan::SwapBuffers() {
 
     const Layout::FramebufferLayout& layout = render_window.GetFramebufferLayout();
     PrepareRendertarget();
+    CaptureDeckpadFrame();
     RenderScreenshot();
     isSecondaryWindow = false;
     RenderToWindow(main_present_window, layout, false);
@@ -1189,6 +1193,167 @@ void RendererVulkan::LimitFramesAheadOfGpu() {
         scheduler.Wait(previous_game_frame_tick);
     }
     previous_game_frame_tick = scheduler.CurrentTick() - 1;
+}
+
+namespace {
+constexpr u32 DeckpadWidth = Core::kScreenBottomWidth;   // 320
+constexpr u32 DeckpadHeight = Core::kScreenBottomHeight; // 240
+} // namespace
+
+void RendererVulkan::CaptureDeckpadFrame() {
+    // Publish whatever finished since the last frame. The GPU has normally finished the previous
+    // frame by now, so this rarely waits.
+    HarvestDeckpadFrames(true);
+
+    if (!Deckpad::IsCaptureWanted()) {
+        return;
+    }
+
+    if (!deckpad_ready) {
+        main_present_window.RecreateFrame(&deckpad_frame, DeckpadWidth, DeckpadHeight);
+        for (auto& staging : deckpad_staging) {
+            const VkBufferCreateInfo buffer_info = {
+                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                .size = DeckpadWidth * DeckpadHeight * 4,
+                .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            };
+            const VmaAllocationCreateInfo alloc_info = {
+                .flags =
+                    VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+                .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+            };
+            VkBuffer buffer{};
+            VmaAllocationInfo info{};
+            if (vmaCreateBuffer(instance.GetAllocator(), &buffer_info, &alloc_info, &buffer,
+                                &staging.allocation, &info) != VK_SUCCESS) {
+                LOG_ERROR(Render_Vulkan, "Deckpad: failed to allocate a capture buffer");
+                DestroyDeckpadCapture();
+                return;
+            }
+            staging.buffer = vk::Buffer{buffer};
+            staging.mapped = info.pMappedData;
+        }
+        deckpad_ready = true;
+    }
+
+    DeckpadStaging& staging = deckpad_staging[deckpad_next];
+    if (staging.pending) {
+        // Both buffers are still in flight: skip this frame rather than stall the emulator.
+        return;
+    }
+
+    Layout::FramebufferLayout layout{};
+    layout.width = DeckpadWidth;
+    layout.height = DeckpadHeight;
+    layout.top_screen_enabled = false;
+    layout.bottom_screen_enabled = true;
+    layout.bottom_screen = {0, 0, DeckpadWidth, DeckpadHeight};
+    layout.is_rotated = true;
+    layout.render_3d_mode = Settings::StereoRenderOption::Off;
+
+    PrepareDraw(&deckpad_frame, layout);
+    draw_info.modelview = MakeOrthographicMatrix(layout.width, layout.height);
+    draw_info.layer = 0;
+    ApplySecondLayerOpacity(1.0f);
+    DrawBottomScreen(layout, layout.bottom_screen);
+    scheduler.Record([](vk::CommandBuffer cmdbuf) { cmdbuf.endRenderPass(); });
+
+    scheduler.Record([source_image = deckpad_frame.image,
+                      buffer = staging.buffer](vk::CommandBuffer cmdbuf) {
+        const vk::ImageSubresourceRange range{
+            .aspectMask = vk::ImageAspectFlagBits::eColor,
+            .baseMipLevel = 0,
+            .levelCount = VK_REMAINING_MIP_LEVELS,
+            .baseArrayLayer = 0,
+            .layerCount = VK_REMAINING_ARRAY_LAYERS,
+        };
+        const vk::ImageMemoryBarrier read_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eMemoryWrite,
+            .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+            .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = source_image,
+            .subresourceRange = range,
+        };
+        const vk::BufferImageCopy copy = {
+            .bufferOffset = 0,
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource =
+                {
+                    .aspectMask = vk::ImageAspectFlagBits::eColor,
+                    .mipLevel = 0,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
+                },
+            .imageOffset = {0, 0, 0},
+            .imageExtent = {DeckpadWidth, DeckpadHeight, 1},
+        };
+        const vk::MemoryBarrier host_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = vk::AccessFlagBits::eHostRead,
+        };
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands,
+                               vk::PipelineStageFlagBits::eTransfer,
+                               vk::DependencyFlagBits::eByRegion, {}, {}, read_barrier);
+        cmdbuf.copyImageToBuffer(source_image, vk::ImageLayout::eTransferSrcOptimal, buffer, copy);
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
+                               vk::PipelineStageFlagBits::eHost, {}, host_barrier, {}, {});
+    });
+
+    staging.tick = scheduler.CurrentTick();
+    staging.pending = true;
+    deckpad_next = (deckpad_next + 1) % deckpad_staging.size();
+}
+
+void RendererVulkan::HarvestDeckpadFrames(bool wait) {
+    if (!deckpad_ready) {
+        return;
+    }
+    const bool bgra = main_present_window.GetSurfaceFormat() != vk::Format::eR8G8B8A8Unorm;
+    // Oldest first, so frames are published in order.
+    for (u32 i = 0; i < deckpad_staging.size(); i++) {
+        DeckpadStaging& staging = deckpad_staging[(deckpad_next + i) % deckpad_staging.size()];
+        if (!staging.pending) {
+            continue;
+        }
+        if (staging.tick >= scheduler.CurrentTick()) {
+            // Not submitted yet; never force a flush from here.
+            continue;
+        }
+        if (!scheduler.IsFree(staging.tick)) {
+            if (!wait) {
+                continue;
+            }
+            scheduler.Wait(staging.tick);
+        }
+        vmaInvalidateAllocation(instance.GetAllocator(), staging.allocation, 0, VK_WHOLE_SIZE);
+        if (Deckpad::IsCaptureWanted()) {
+            Deckpad::PublishFrame(static_cast<const u8*>(staging.mapped), DeckpadWidth,
+                                  DeckpadHeight, bgra);
+        }
+        staging.pending = false;
+    }
+}
+
+void RendererVulkan::DestroyDeckpadCapture() {
+    const vk::Device device = instance.GetDevice();
+    for (auto& staging : deckpad_staging) {
+        if (staging.buffer) {
+            vmaDestroyBuffer(instance.GetAllocator(), static_cast<VkBuffer>(staging.buffer),
+                             staging.allocation);
+        }
+        staging = {};
+    }
+    if (deckpad_frame.image) {
+        vmaDestroyImage(instance.GetAllocator(), deckpad_frame.image, deckpad_frame.allocation);
+        device.destroyFramebuffer(deckpad_frame.framebuffer);
+        device.destroyImageView(deckpad_frame.image_view);
+    }
+    deckpad_frame = {};
+    deckpad_ready = false;
 }
 
 void RendererVulkan::RenderScreenshot() {
@@ -1399,7 +1564,7 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
                 .handleType = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
                 .pHostPointer = aligned_pointer,
             },
-        };
+    };
 
     // Import host memory
     const vk::UniqueDeviceMemory imported_memory =
@@ -1415,7 +1580,7 @@ bool RendererVulkan::TryRenderScreenshotWithHostMemory() {
             vk::ExternalMemoryBufferCreateInfo{
                 .handleTypes = vk::ExternalMemoryHandleTypeFlagBits::eHostAllocationEXT,
             },
-        };
+    };
 
     // Bind imported memory to buffer
     const vk::UniqueBuffer imported_buffer = device.createBufferUnique(buffer_info.get());

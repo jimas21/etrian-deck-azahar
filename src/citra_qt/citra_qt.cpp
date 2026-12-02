@@ -38,6 +38,8 @@
 #include <QtDBus/QtDBus>
 #include "common/linux/gamemode.h"
 #endif
+#include <cstdlib>
+#include <string_view>
 #include "citra_meta/common_strings.h"
 #include "citra_qt/aboutdialog.h"
 #include "citra_qt/applets/mii_selector.h"
@@ -54,6 +56,7 @@
 #include "citra_qt/debugger/graphics/graphics.h"
 #include "citra_qt/debugger/graphics/graphics_breakpoints.h"
 #include "citra_qt/debugger/graphics/graphics_cmdlists.h"
+#include "deckpad/server.h"
 #ifdef ENABLE_SURFACE_VIEWER
 #include "citra_qt/debugger/debug_work_queue.h"
 #include "citra_qt/debugger/graphics/graphics_surface.h"
@@ -274,6 +277,19 @@ static int GetMajorVersion(const std::string& version) {
 }
 #endif
 
+namespace {
+/// Etrian Deck: announces this emulator to the Deck partner app and serves it. Set the
+/// environment variable ETRIAN_DECK=0 to turn it off.
+Deckpad::Server& DeckpadServer() {
+    static Deckpad::Server server;
+    return server;
+}
+bool DeckpadEnabled() {
+    const char* env = std::getenv("ETRIAN_DECK");
+    return !(env && std::string_view{env} == "0");
+}
+} // namespace
+
 GMainWindow::GMainWindow(Core::System& system_)
     : ui{std::make_unique<Ui::MainWindow>()}, system{system_}, movie{system.Movie()},
       user_data_migrator{this}, config{std::make_unique<QtConfig>()}, emu_thread{nullptr} {
@@ -447,6 +463,9 @@ GMainWindow::GMainWindow(Core::System& system_)
     play_time_manager = std::make_unique<PlayTime::PlayTimeManager>();
 
     Network::Init();
+    if (DeckpadEnabled()) {
+        DeckpadServer().Start();
+    }
 
     movie.SetPlaybackCompletionCallback([this] {
         QMetaObject::invokeMethod(this, "OnMoviePlaybackCompleted", Qt::BlockingQueuedConnection);
@@ -571,6 +590,7 @@ GMainWindow::~GMainWindow() {
     filter->hotkey_registry = nullptr;
 
     Pica::g_debug_context.reset();
+    DeckpadServer().Stop();
     Network::Shutdown();
 }
 
@@ -3930,7 +3950,7 @@ void GMainWindow::UpdateStatusBar() {
                                tr("(Accessing ExtData)")),
                 std::make_pair(Core::PerfStats::PerfArticEventBits::ARTIC_SAVE_DATA,
                                tr("(Accessing SaveData)")),
-            };
+        };
 
         const QString unit = do_mb ? QStringLiteral("MB/s") : QStringLiteral("KB/s");
         QString event{};

@@ -94,6 +94,11 @@ private:
     void PrepareRendertarget();
     void LimitFramesAheadOfGpu() override;
     void RenderScreenshot();
+    /// Etrian Deck: renders the bottom screen at native size into a host-visible buffer for the
+    /// Deck partner, and publishes finished captures from earlier frames.
+    void CaptureDeckpadFrame();
+    void HarvestDeckpadFrames(bool wait);
+    void DestroyDeckpadCapture();
     void RenderScreenshotWithStagingCopy();
     bool TryRenderScreenshotWithHostMemory();
     void PrepareDraw(Frame* frame, const Layout::FramebufferLayout& layout);
@@ -135,6 +140,18 @@ private:
     DescriptorUpdateQueue update_queue;
     RasterizerVulkan rasterizer;
     std::unique_ptr<PresentWindow> secondary_present_window_ptr;
+
+    struct DeckpadStaging {
+        vk::Buffer buffer{};
+        VmaAllocation allocation{};
+        void* mapped = nullptr;
+        u64 tick = 0;
+        bool pending = false;
+    };
+    Frame deckpad_frame{};
+    bool deckpad_ready = false;
+    std::array<DeckpadStaging, 2> deckpad_staging{};
+    u32 deckpad_next = 0;
     DescriptorHeap present_heap;
     vk::UniquePipelineLayout present_pipeline_layout;
     std::array<vk::Pipeline, PRESENT_PIPELINES> present_pipelines;

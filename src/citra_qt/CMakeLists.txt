@@ -305,6 +305,8 @@ if (WIN32)
     target_link_libraries(citra_qt PRIVATE Qt6::EntryPointImplementation)
 endif()
 
+target_link_libraries(citra_qt PRIVATE deckpad)
+
 if(ENABLE_SDL2)
     target_link_libraries(citra_qt PRIVATE SDL2::SDL2)
     target_compile_definitions(citra_qt PRIVATE HAVE_SDL2)

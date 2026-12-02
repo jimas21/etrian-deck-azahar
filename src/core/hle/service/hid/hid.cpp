@@ -9,6 +9,7 @@
 #include <boost/serialization/shared_ptr.hpp>
 #include <boost/serialization/unique_ptr.hpp>
 #include "common/archives.h"
+#include "common/deckpad_link.h"
 #include "common/logging/log.h"
 #include "core/3ds.h"
 #include "core/core.h"
@@ -114,6 +115,25 @@ DirectionState GetStickDirectionState(s16 circle_pad_x, s16 circle_pad_y) {
     return state;
 }
 
+/// Etrian Deck: merges the Deck partner's input on top of the RPC override. Buttons are ORed,
+/// touch and circle pad are taken from the partner only when the override has none, so a controller
+/// on the host keeps working alongside the Deck.
+static Module::InputOverride WithDeckpadInput(Module::InputOverride input) {
+    const Deckpad::InputState deck = Deckpad::GetInput();
+    input.buttons |= deck.buttons;
+    if (!input.touch_pressed && deck.touch_pressed) {
+        input.touch_pressed = true;
+        input.touch_x = deck.touch_x;
+        input.touch_y = deck.touch_y;
+    }
+    if (!input.circle_pad_set && deck.circle_pad_set) {
+        input.circle_pad_set = true;
+        input.circle_pad_x = deck.circle_pad_x;
+        input.circle_pad_y = deck.circle_pad_y;
+    }
+    return input;
+}
+
 void Module::LoadInputDevices() {
     LOG_DEBUG(Frontend, "Loading input devices");
     std::transform(Settings::values.current_input_profile.buttons.begin() +
@@ -217,7 +237,7 @@ void Module::UpdatePadCallback(std::uintptr_t user_data, s64 cycles_late) {
         state.debug.Assign(buttons[Debug - BUTTON_HID_BEGIN]->GetStatus());
         state.gpio14.Assign(buttons[Gpio14 - BUTTON_HID_BEGIN]->GetStatus());
 
-        const InputOverride input = GetInputOverride();
+        const InputOverride input = WithDeckpadInput(GetInputOverride());
         state.hex |= input.buttons;
 
         // Get current circle pad position and update circle pad direction

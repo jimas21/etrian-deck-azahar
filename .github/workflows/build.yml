@@ -2,7 +2,9 @@ name: citra-build
 
 on:
   push:
-    branches: [ "*" ]
+    # Etrian Deck fork: upstream's full matrix runs only for master; the deckpad branch builds
+    # through etrian-deck.yml instead.
+    branches: [ "master" ]
     tags: [ "*" ]
   pull_request:
     branches: [ master ]
