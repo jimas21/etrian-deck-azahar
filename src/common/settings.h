@@ -546,7 +546,7 @@ struct Values {
     // Renderer
     // clang-format off
     SwitchableSetting<GraphicsAPI, true> graphics_api{
-#if defined(ANDROID) && defined(ENABLE_VULKAN) // Prefer Vulkan on Android, OpenGL on everything else
+#if defined(ENABLE_VULKAN) // Etrian Deck: the Deck's bottom-screen capture is Vulkan-only
         GraphicsAPI::Vulkan,
 #elif defined(ENABLE_OPENGL)
         GraphicsAPI::OpenGL,
@@ -595,7 +595,8 @@ struct Values {
                                                              Keys::delay_game_render_thread_us};
     SwitchableSetting<bool> simulate_3ds_gpu_timings{false, Keys::simulate_3ds_gpu_timings};
 
-    SwitchableSetting<LayoutOption> layout_option{LayoutOption::Default, Keys::layout_option};
+    // Etrian Deck: the TV shows one screen (top; swap flips it), the Deck shows the bottom screen.
+    SwitchableSetting<LayoutOption> layout_option{LayoutOption::SingleScreen, Keys::layout_option};
     SwitchableSetting<bool> swap_screen{false, Keys::swap_screen};
     SwitchableSetting<bool> upright_screen{false, Keys::upright_screen};
     SwitchableSetting<SecondaryDisplayLayout> secondary_display_layout{
